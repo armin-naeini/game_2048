@@ -1,32 +1,86 @@
-"""
-2048 Modern Edition - Tkinter Implementation
-with SQLite save/load, smooth animations, undo, themes, and challenge mode.
-"""
-
-import tkinter as tk
-from tkinter import ttk, messagebox
+import pygame
 import random
 import sqlite3
-import os
-import time
 import json
+import math
+from dataclasses import dataclass
+from typing import List, Tuple, Optional, Dict, Any
 
-# ---------------------------- Database Manager ----------------------------
+# ---------------------------- Constants ----------------------------
+SCREEN_WIDTH = 700
+SCREEN_HEIGHT = 800
+BOARD_PADDING = 30
+TILE_PADDING = 8
+ANIMATION_DURATION = 6
+FPS = 60
+
+# Colors
+COLORS = {
+    "dark": {
+        "bg": (26, 28, 44),
+        "panel": (31, 34, 53),
+        "empty_cell": (45, 48, 71),
+        "text": (237, 242, 255),
+        "muted": (139, 148, 172),
+        "accent": (94, 129, 242),
+        "accent2": (165, 94, 242),
+        "success": (74, 222, 128),
+        "warning": (250, 112, 112),
+        "button_bg": (45, 48, 71),
+        "button_fg": (237, 242, 255),
+        "button_hover": (66, 70, 100),
+    },
+    "light": {
+        "bg": (243, 244, 248),
+        "panel": (255, 255, 255),
+        "empty_cell": (233, 236, 246),
+        "text": (27, 31, 42),
+        "muted": (91, 100, 117),
+        "accent": (79, 109, 235),
+        "accent2": (139, 92, 246),
+        "success": (16, 185, 129),
+        "warning": (239, 68, 68),
+        "button_bg": (224, 228, 240),
+        "button_fg": (27, 31, 42),
+        "button_hover": (200, 205, 220),
+    }
+}
+
+# Tile colors (value -> (bg, fg))
+TILE_STYLES = {
+    2: ((142, 202, 230), (27, 31, 42)),
+    4: ((33, 158, 188), (255, 255, 255)),
+    8: ((255, 183, 3), (27, 31, 42)),
+    16: ((251, 133, 0), (255, 255, 255)),
+    32: ((255, 0, 110), (255, 255, 255)),
+    64: ((217, 4, 41), (255, 255, 255)),
+    128: ((162, 155, 254), (27, 31, 42)),
+    256: ((108, 92, 231), (255, 255, 255)),
+    512: ((0, 180, 216), (255, 255, 255)),
+    1024: ((0, 119, 182), (255, 255, 255)),
+    2048: ((3, 4, 94), (255, 255, 255)),
+    4096: ((2, 62, 138), (255, 255, 255)),
+    8192: ((0, 53, 102), (255, 255, 255)),
+    16384: ((0, 29, 61), (255, 255, 255)),
+    32768: ((0, 8, 20), (255, 255, 255)),
+    65536: ((0, 0, 0), (255, 255, 255)),
+}
+DEFAULT_TILE_STYLE = ((94, 129, 242), (255, 255, 255))
+
+WIN_TARGETS = {3: 1024, 4: 2048, 5: 4096, 6: 8192, 7: 16384, 8: 32768}
+
 DB_PATH = "game_data.db"
 
 
+# ---------------------------- Database Manager ----------------------------
 class DatabaseManager:
-    """Handles all SQLite operations for saving games and settings."""
-
     def __init__(self, db_path=DB_PATH):
         self.db_path = db_path
         self._init_db()
 
     def _init_db(self):
-        """Create tables if they don't exist."""
         conn = sqlite3.connect(self.db_path)
         c = conn.cursor()
-        # Table for saved game state (only one active save at a time)
         c.execute('''CREATE TABLE IF NOT EXISTS game_save
         (
             id
@@ -45,9 +99,7 @@ class DatabaseManager:
             time_left INTEGER DEFAULT 0,
             best_score INTEGER DEFAULT 0,
             win_target INTEGER DEFAULT 2048,
-            theme TEXT DEFAULT 'dark'
-            )''')
-        # Table for settings (theme, etc.)
+            theme TEXT DEFAULT 'dark')''')
         c.execute('''CREATE TABLE IF NOT EXISTS settings
                      (
                          key
@@ -57,13 +109,11 @@ class DatabaseManager:
                          value
                          TEXT
                      )''')
-        # Initialize default theme if not set
         c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'dark')")
         conn.commit()
         conn.close()
 
     def save_game(self, board, score, size, mode, time_left, best_score, win_target, theme):
-        """Save current game state (overwrites previous)."""
         conn = sqlite3.connect(self.db_path)
         c = conn.cursor()
         board_json = json.dumps(board)
@@ -75,7 +125,6 @@ class DatabaseManager:
         conn.close()
 
     def load_game(self):
-        """Load saved game state. Returns dict or None if no save."""
         conn = sqlite3.connect(self.db_path)
         c = conn.cursor()
         c.execute("SELECT board, score, size, mode, time_left, best_score, win_target, theme FROM game_save WHERE id=1")
@@ -95,7 +144,6 @@ class DatabaseManager:
         return None
 
     def has_save(self):
-        """Check if a saved game exists."""
         conn = sqlite3.connect(self.db_path)
         c = conn.cursor()
         c.execute("SELECT 1 FROM game_save WHERE id=1")
@@ -104,7 +152,6 @@ class DatabaseManager:
         return exists
 
     def delete_save(self):
-        """Delete the saved game (e.g., after winning or user chooses new game)."""
         conn = sqlite3.connect(self.db_path)
         c = conn.cursor()
         c.execute("DELETE FROM game_save WHERE id=1")
@@ -127,69 +174,7 @@ class DatabaseManager:
         conn.close()
 
 
-# ---------------------------- Theme Definitions ----------------------------
-THEMES = {
-    "dark": {
-        "bg": "#2b2d42",
-        "panel": "#1f2235",
-        "empty_cell": "#3a3d55",
-        "text": "#e9edf1",
-        "muted": "#b7bcc6",
-        "accent": "#4cc9f0",
-        "accent2": "#7f5af0",
-        "tile_font": "Calibri",
-        "button_bg": "#3a3d55",
-        "button_fg": "#ffffff"
-    },
-    "light": {
-        "bg": "#f6f7fb",
-        "panel": "#ffffff",
-        "empty_cell": "#e9ecf6",
-        "text": "#1b1f2a",
-        "muted": "#5b6475",
-        "accent": "#3a86ff",
-        "accent2": "#8338ec",
-        "tile_font": "Calibri",
-        "button_bg": "#e0e4f0",
-        "button_fg": "#1b1f2a"
-    }
-}
-
-# Tile colors for values (background, foreground)
-TILE_STYLES = {
-    2: ("#8ecae6", "#1b1f2a"),
-    4: ("#219ebc", "white"),
-    8: ("#ffb703", "#1b1f2a"),
-    16: ("#fb8500", "white"),
-    32: ("#ff006e", "white"),
-    64: ("#d90429", "white"),
-    128: ("#a29bfe", "#1b1f2a"),
-    256: ("#6c5ce7", "white"),
-    512: ("#00b4d8", "white"),
-    1024: ("#0077b6", "white"),
-    2048: ("#03045e", "white"),
-    4096: ("#023e8a", "white"),
-    8192: ("#003566", "white"),
-    16384: ("#001d3d", "white"),
-    32768: ("#000814", "white"),
-    65536: ("#000000", "white"),
-}
-DEFAULT_TILE_STYLE = ("#4cc9f0", "white")
-
-# Win targets based on board size
-WIN_TARGETS = {
-    3: 1024,
-    4: 2048,
-    5: 4096,
-    6: 8192,
-    7: 16384,
-    8: 32768
-}
-
-
-# ---------------------------- Helper Functions ----------------------------
 def board_has_moves(board):
-    """Check if any move is possible."""
     size = len(board)
     if any(0 in row for row in board):
         return True
@@ -204,589 +189,378 @@ def board_has_moves(board):
     return False
 
 
-# ---------------------------- Main Menu Window ----------------------------
-class MainMenu:
-    """The initial window with New Game, Continue, Settings, Exit."""
+# ---------------------------- Animation Classes ----------------------------
+class TileMoveAnimation:
+    def __init__(self, row, col, start_row, start_col, end_row, end_col):
+        self.row = row
+        self.col = col
+        self.start_row = start_row
+        self.start_col = start_col
+        self.end_row = end_row
+        self.end_col = end_col
+        self.progress = 0.0
+        self.speed = 1.0 / ANIMATION_DURATION
 
-    def __init__(self, root):
-        self.root = root
-        self.root.title("2048 Modern - Menu")
-        self.root.geometry("450x450")
-        self.root.resizable(False, False)
+    def update(self):
+        self.progress += self.speed
+        return self.progress >= 1.0
 
-        self.db = DatabaseManager()
-        self.theme_name = self.db.get_setting('theme', 'dark')
-        self.theme = THEMES[self.theme_name]
-        self._apply_theme()
-        self._build_ui()
+    def get_position(self, start_x, start_y, tile_size, padding):
+        t = min(self.progress, 1.0)
+        t = 1 - (1 - t) ** 2  # ease out
 
-    def _apply_theme(self):
-        self.root.configure(bg=self.theme["bg"])
+        start_px = start_x + self.start_col * (tile_size + padding)
+        start_py = start_y + self.start_row * (tile_size + padding)
+        end_px = start_x + self.end_col * (tile_size + padding)
+        end_py = start_y + self.end_row * (tile_size + padding)
 
-    def _build_ui(self):
-        # Clear any existing widgets
-        for widget in self.root.winfo_children():
-            widget.destroy()
+        x = start_px + (end_px - start_px) * t
+        y = start_py + (end_py - start_py) * t
+        return x, y, 1.0 + math.sin(t * math.pi) * 0.1
 
-        main_frame = tk.Frame(self.root, bg=self.theme["panel"], padx=30, pady=30)
-        main_frame.pack(expand=True, fill="both", padx=20, pady=20)
 
-        # Title
-        title = tk.Label(main_frame, text="2048 Modern", font=(self.theme["tile_font"], 28, "bold"),
-                         bg=self.theme["panel"], fg=self.theme["text"])
-        title.pack(pady=(0, 30))
+class TileSpawnAnimation:
+    def __init__(self, row, col):
+        self.row = row
+        self.col = col
+        self.progress = 0.0
+        self.speed = 1.0 / 5
 
-        # Buttons
-        btn_style = {
-            "font": (self.theme["tile_font"], 14, "bold"),
-            "bg": self.theme["button_bg"],
-            "fg": self.theme["button_fg"],
-            "activebackground": self.theme["accent"],
-            "relief": "flat",
-            "width": 20,
-            "height": 2,
-            "bd": 0,
-            "highlightthickness": 0
-        }
+    def update(self):
+        self.progress += self.speed
+        return self.progress >= 1.0
 
-        tk.Button(main_frame, text="شروع بازی جدید", command=self.new_game, **btn_style).pack(pady=8)
+    def get_scale(self):
+        t = min(self.progress, 1.0)
+        return 0.2 + t * 0.8 + math.sin(t * math.pi) * 0.1
 
-        # Continue button - only show if save exists
-        self.continue_btn = tk.Button(main_frame, text="ادامه بازی قبلی", command=self.continue_game, **btn_style)
-        if self.db.has_save():
-            self.continue_btn.pack(pady=8)
 
-        tk.Button(main_frame, text="تنظیمات", command=self.open_settings, **btn_style).pack(pady=8)
-        # tk.Button(main_frame, text="خروج", command=self.root.quit, **btn_style).pack(pady=8)
-        tk.Button(main_frame, text="خروج", command=self.root.destroy, **btn_style).pack(pady=8)
+class TileMergeAnimation:
+    def __init__(self, row, col, value):
+        self.row = row
+        self.col = col
+        self.value = value
+        self.progress = 0.0
+        self.speed = 1.0 / 6
 
-    def new_game(self):
-        """Open game setup window and close this menu."""
-        self.root.destroy()
-        setup_root = tk.Tk()
-        GameSetup(setup_root)
-        setup_root.mainloop()
+    def update(self):
+        self.progress += self.speed
+        return self.progress >= 1.0
 
-    def continue_game(self):
-        """Load saved game and start directly."""
-        save_data = self.db.load_game()
-        if not save_data:
-            messagebox.showerror("خطا", "فایل ذخیره‌ای یافت نشد.")
+    def get_scale(self):
+        t = min(self.progress, 1.0)
+        return 1.0 + math.sin(t * math.pi) * 0.25
+
+
+class Particle:
+    def __init__(self, x, y, color):
+        self.x = x
+        self.y = y
+        self.vx = random.uniform(-2.5, 2.5)
+        self.vy = random.uniform(-4, -1)
+        self.color = color
+        self.life = 1.0
+        self.decay = 0.06
+
+    def update(self):
+        self.x += self.vx
+        self.y += self.vy
+        self.vy += 0.25
+        self.life -= self.decay
+        return self.life > 0
+
+    def draw(self, screen):
+        alpha = int(255 * self.life)
+        size = int(5 * self.life)
+        if size > 0:
+            pygame.draw.circle(screen, self.color, (int(self.x), int(self.y)), size)
+
+
+# ---------------------------- Button Class ----------------------------
+class Button:
+    def __init__(self, x, y, width, height, text, font, colors, callback):
+        self.rect = pygame.Rect(x, y, width, height)
+        self.text = text
+        self.font = font
+        self.colors = colors
+        self.callback = callback
+        self.hovered = False
+        self.click_animation = 0
+
+    def handle_event(self, event):
+        if event.type == pygame.MOUSEMOTION:
+            self.hovered = self.rect.collidepoint(event.pos)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.hovered:
+                self.click_animation = 0.8
+                self.callback()
+
+    def update(self):
+        if self.click_animation > 0:
+            self.click_animation -= 0.1
+
+    def draw(self, screen):
+        scale = 1.0 - self.click_animation * 0.1
+        if scale < 0.9:
+            scale = 0.9
+
+        color = self.colors["button_hover"] if self.hovered else self.colors["button_bg"]
+
+        # Draw shadow
+        shadow_rect = self.rect.inflate(4, 4)
+        pygame.draw.rect(screen, (0, 0, 0, 50), shadow_rect, border_radius=12)
+
+        # Draw button
+        scaled_width = int(self.rect.width * scale)
+        scaled_height = int(self.rect.height * scale)
+        scaled_x = self.rect.x + (self.rect.width - scaled_width) // 2
+        scaled_y = self.rect.y + (self.rect.height - scaled_height) // 2
+        scaled_rect = pygame.Rect(scaled_x, scaled_y, scaled_width, scaled_height)
+
+        pygame.draw.rect(screen, color, scaled_rect, border_radius=10)
+        pygame.draw.rect(screen, self.colors["accent"], scaled_rect, 2, border_radius=10)
+
+        text_surface = self.font.render(self.text, True, self.colors["button_fg"])
+        text_rect = text_surface.get_rect(center=scaled_rect.center)
+        screen.blit(text_surface, text_rect)
+
+
+# ---------------------------- Settings Window ----------------------------
+class SettingsWindow:
+    def __init__(self, db, colors):
+        self.db = db
+        self.colors = colors
+        self.visible = False
+        self.theme_name = db.get_setting('theme', 'dark')
+        self.buttons = []
+        self._create_buttons()
+
+    def _create_buttons(self):
+        self.buttons = []
+        btn_width = 180
+        btn_height = 45
+        center_x = SCREEN_WIDTH // 2
+
+        self.buttons.append(Button(center_x - btn_width // 2, 340, btn_width, btn_height,
+                                   "Dark Theme", pygame.font.Font(None, 28), self.colors,
+                                   lambda: self._set_theme("dark")))
+        self.buttons.append(Button(center_x - btn_width // 2, 400, btn_width, btn_height,
+                                   "Light Theme", pygame.font.Font(None, 28), self.colors,
+                                   lambda: self._set_theme("light")))
+        self.buttons.append(Button(center_x - 50, 480, 100, 40,
+                                   "Close", pygame.font.Font(None, 26), self.colors,
+                                   self.hide))
+
+    def _set_theme(self, theme):
+        self.theme_name = theme
+        self.db.set_setting('theme', theme)
+        self.colors.update(COLORS[theme])
+
+    def show(self):
+        self.visible = True
+
+    def hide(self):
+        self.visible = False
+
+    def handle_event(self, event):
+        if not self.visible:
+            return False
+        for button in self.buttons:
+            button.handle_event(event)
+        return True
+
+    def update(self):
+        for button in self.buttons:
+            button.update()
+
+    def draw(self, screen):
+        if not self.visible:
             return
-        self.root.destroy()
-        game_root = tk.Tk()
-        game = GameBoard(game_root,
-                         size=save_data['size'],
-                         mode=save_data['mode'],
-                         theme_name=save_data['theme'],
-                         challenge_seconds=save_data.get('time_left', 120),
-                         continue_data=save_data)
-        game_root.mainloop()
 
-    def open_settings(self):
-        """Open a simple settings dialog to change theme."""
-        settings_win = tk.Toplevel(self.root)
-        settings_win.title("تنظیمات")
-        settings_win.geometry("300x200")
-        settings_win.resizable(False, False)
-        settings_win.configure(bg=self.theme["panel"])
+        # Semi-transparent overlay
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        overlay.set_alpha(180)
+        overlay.fill((0, 0, 0))
+        screen.blit(overlay, (0, 0))
 
-        tk.Label(settings_win, text="انتخاب تم", font=(self.theme["tile_font"], 14, "bold"),
-                 bg=self.theme["panel"], fg=self.theme["text"]).pack(pady=20)
+        # Settings panel
+        panel_width = 350
+        panel_height = 320
+        panel_x = (SCREEN_WIDTH - panel_width) // 2
+        panel_y = (SCREEN_HEIGHT - panel_height) // 2
 
-        theme_var = tk.StringVar(value=self.theme_name)
+        pygame.draw.rect(screen, self.colors["panel"],
+                         (panel_x, panel_y, panel_width, panel_height), border_radius=20)
+        pygame.draw.rect(screen, self.colors["accent"],
+                         (panel_x, panel_y, panel_width, panel_height), 3, border_radius=20)
 
-        def set_theme():
-            new_theme = theme_var.get()
-            self.db.set_setting('theme', new_theme)
-            self.theme_name = new_theme
-            self.theme = THEMES[new_theme]
-            self._apply_theme()
-            self._build_ui()  # Rebuild main menu with new theme
-            settings_win.destroy()
+        # Title
+        title_font = pygame.font.Font(None, 42)
+        title = title_font.render("Settings", True, self.colors["text"])
+        title_rect = title.get_rect(center=(SCREEN_WIDTH // 2, panel_y + 55))
+        screen.blit(title, title_rect)
 
-        rb1 = tk.Radiobutton(settings_win, text="تیره", variable=theme_var, value="dark",
-                             bg=self.theme["panel"], fg=self.theme["text"], selectcolor=self.theme["panel"],
-                             font=(self.theme["tile_font"], 12))
-        rb1.pack(anchor="w", padx=50)
-        rb2 = tk.Radiobutton(settings_win, text="روشن", variable=theme_var, value="light",
-                             bg=self.theme["panel"], fg=self.theme["text"], selectcolor=self.theme["panel"],
-                             font=(self.theme["tile_font"], 12))
-        rb2.pack(anchor="w", padx=50)
+        # Current theme indicator
+        current_font = pygame.font.Font(None, 22)
+        current_text = current_font.render(f"Current: {self.theme_name.upper()} Theme",
+                                           True, self.colors["muted"])
+        current_rect = current_text.get_rect(center=(SCREEN_WIDTH // 2, panel_y + 110))
+        screen.blit(current_text, current_rect)
 
-        tk.Button(settings_win, text="ذخیره", command=set_theme,
-                  bg=self.theme["accent"], fg="black", font=(self.theme["tile_font"], 12, "bold"),
-                  relief="flat", padx=20, pady=5).pack(pady=20)
+        # Draw buttons
+        for button in self.buttons:
+            button.draw(screen)
 
 
-# ---------------------------- Game Setup Window ----------------------------
-class GameSetup:
-    """Window to choose board size and game mode before starting."""
-
-    def __init__(self, root):
-        self.root = root
-        self.root.title("تنظیمات بازی جدید")
-        self.root.geometry("500x500")
-        self.root.resizable(False, False)
+# ---------------------------- Game Board ----------------------------
+class GameBoard:
+    def __init__(self):
+        pygame.init()
+        self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+        pygame.display.set_caption("2048 Modern Edition")
+        self.clock = pygame.time.Clock()
 
         self.db = DatabaseManager()
         self.theme_name = self.db.get_setting('theme', 'dark')
-        self.theme = THEMES[self.theme_name]
-        self._apply_theme()
-        self._build_ui()
+        self.colors = COLORS[self.theme_name].copy()
 
-    def _apply_theme(self):
-        self.root.configure(bg=self.theme["bg"])
-
-    def _build_ui(self):
-        main_frame = tk.Frame(self.root, bg=self.theme["panel"], padx=30, pady=30)
-        main_frame.pack(expand=True, fill="both", padx=20, pady=20)
-
-        # Title
-        tk.Label(main_frame, text="بازی جدید", font=(self.theme["tile_font"], 22, "bold"),
-                 bg=self.theme["panel"], fg=self.theme["text"]).pack(pady=(0, 20))
-
-        # Board size selection
-        size_frame = tk.Frame(main_frame, bg=self.theme["panel"])
-        size_frame.pack(pady=10, fill="x")
-        tk.Label(size_frame, text="اندازه صفحه:", font=(self.theme["tile_font"], 14),
-                 bg=self.theme["panel"], fg=self.theme["text"]).pack(side="left", padx=(0, 20))
-
-        self.size_var = tk.IntVar(value=4)
-        size_spin = tk.Spinbox(size_frame, from_=3, to=8, textvariable=self.size_var,
-                               width=5, font=(self.theme["tile_font"], 14),
-                               bg=self.theme["button_bg"], fg=self.theme["button_fg"],
-                               buttonbackground=self.theme["accent"], relief="flat")
-        size_spin.pack(side="left")
-
-        # Mode selection
-        mode_frame = tk.Frame(main_frame, bg=self.theme["panel"])
-        mode_frame.pack(pady=15, fill="x")
-        tk.Label(mode_frame, text="حالت بازی:", font=(self.theme["tile_font"], 14),
-                 bg=self.theme["panel"], fg=self.theme["text"]).pack(side="left", padx=(0, 20))
-
-        self.mode_var = tk.StringVar(value="classic")
-        rb_classic = tk.Radiobutton(mode_frame, text="کلاسیک", variable=self.mode_var, value="classic",
-                                    bg=self.theme["panel"], fg=self.theme["text"], selectcolor=self.theme["panel"],
-                                    font=(self.theme["tile_font"], 12), command=self._toggle_time_frame)
-        rb_classic.pack(side="left", padx=10)
-        rb_timed = tk.Radiobutton(mode_frame, text="زمان‌دار", variable=self.mode_var, value="challenge",
-                                  bg=self.theme["panel"], fg=self.theme["text"], selectcolor=self.theme["panel"],
-                                  font=(self.theme["tile_font"], 12), command=self._toggle_time_frame)
-        rb_timed.pack(side="left", padx=10)
-
-        # Time selection frame
-        self.time_frame = tk.Frame(main_frame, bg=self.theme["panel"])
-        self.time_frame.pack(pady=10, fill="x")
-        tk.Label(self.time_frame, text="زمان (ثانیه):", font=(self.theme["tile_font"], 14),
-                 bg=self.theme["panel"], fg=self.theme["text"]).pack(side="left", padx=(0, 20))
-        self.time_var = tk.IntVar(value=120)
-        time_spin = tk.Spinbox(self.time_frame, from_=15, to=600, textvariable=self.time_var,
-                               width=5, font=(self.theme["tile_font"], 14),
-                               bg=self.theme["button_bg"], fg=self.theme["button_fg"],
-                               buttonbackground=self.theme["accent"], relief="flat")
-        time_spin.pack(side="left")
-        self.time_frame.pack_forget()  # در ابتدا مخفی
-
-        # دکمه شروع – به عنوان attribute ذخیره می‌شود
-        self.start_button = tk.Button(main_frame, text="شروع بازی", command=self.start_game,
-                                      bg=self.theme["accent"], fg="black", font=(self.theme["tile_font"], 16, "bold"),
-                                      relief="flat", padx=30, pady=10)
-        self.start_button.pack(pady=30)
-
-        # دکمه بازگشت
-        tk.Button(main_frame, text="بازگشت", command=self.go_back,
-                  bg=self.theme["muted"], fg="black", font=(self.theme["tile_font"], 12),
-                  relief="flat", padx=20, pady=5).pack()
-
-        # تنظیم وضعیت اولیه time_frame بر اساس حالت انتخاب‌شده
-        self._toggle_time_frame()
-
-    def _toggle_time_frame(self):
-        if self.mode_var.get() == "challenge":
-            self.time_frame.pack(pady=10, fill="x", before=self.start_button)
-        else:
-            self.time_frame.pack_forget()
-
-    def go_back(self):
-        self.root.destroy()
-        menu_root = tk.Tk()
-        MainMenu(menu_root)
-        menu_root.mainloop()
-
-    def start_game(self):
-        size = self.size_var.get()
-        mode = self.mode_var.get()
-        challenge_seconds = self.time_var.get() if mode == "challenge" else 0
-        self.root.destroy()
-        game_root = tk.Tk()
-        GameBoard(game_root, size=size, mode=mode, theme_name=self.theme_name, challenge_seconds=challenge_seconds)
-        game_root.mainloop()
-
-
-# ---------------------------- Game Board Window ----------------------------
-class GameBoard:
-    """Main game window with board, animations, and controls."""
-
-    def __init__(self, root, size=4, mode="classic", theme_name="dark", challenge_seconds=120, continue_data=None):
-        self.root = root
-        self.size = size
-        self.mode = mode
-        self.theme_name = theme_name
-        self.theme = THEMES[theme_name]
-        self.challenge_seconds = challenge_seconds
-        self.win_target = WIN_TARGETS.get(size, 2048)
-
-        self.db = DatabaseManager()
+        # Fonts
+        self.title_font = pygame.font.Font(None, 60)
+        self.score_font = pygame.font.Font(None, 40)
+        self.value_font = pygame.font.Font(None, 44)
+        self.button_font = pygame.font.Font(None, 32)
+        self.small_font = pygame.font.Font(None, 24)
 
         # Game state
-        self.board = [[0] * size for _ in range(size)]
+        self.current_screen = "menu"
+        self.size = 4
+        self.mode = "classic"
+        self.challenge_seconds = 120
+        self.time_spin = 120  # Added missing attribute
+        self.win_target = 2048
+        self.board = None
         self.score = 0
         self.best_score = 0
         self.game_over_flag = False
         self.win_achieved = False
-
-        # Undo stack (stores previous state: board, score)
         self.undo_stack = []
 
-        # Challenge timer
+        # Timer
         self.start_time = None
-        self.time_left = challenge_seconds
-        self.timer_after_id = None
+        self.time_left = 0
+        self.timer_running = False
 
-        # Animation control
-        self.animating = False
+        # Animations
+        self.move_animations: List[TileMoveAnimation] = []
+        self.spawn_animations: List[TileSpawnAnimation] = []
+        self.merge_animations: List[TileMergeAnimation] = []
+        self.particles: List[Particle] = []
 
-        # Load continue data if provided
-        if continue_data:
-            self._load_continue_data(continue_data)
+        # UI
+        self.menu_buttons = []
+        self.setup_buttons = []
+        self.game_buttons = []
+        self.settings_window = SettingsWindow(self.db, self.colors)
+        self.show_setup_ui = False
+        self.setup_interaction = None
 
-        self._setup_ui()
+        self._create_menu_buttons()
+        self._load_best_score()
+        self.running = True
 
-        if not continue_data:
-            self._new_game()
+    def _load_best_score(self):
+        save = self.db.load_game()
+        if save:
+            self.best_score = save.get('best_score', 0)
+
+    def _create_menu_buttons(self):
+        self.menu_buttons = []
+        btn_width, btn_height = 220, 50
+        start_x = (SCREEN_WIDTH - btn_width) // 2
+
+        self.menu_buttons.append(Button(start_x, 280, btn_width, btn_height,
+                                        "New Game", self.button_font, self.colors, self._new_game_setup))
+        self.menu_buttons.append(Button(start_x, 350, btn_width, btn_height,
+                                        "Continue", self.button_font, self.colors, self._continue_game))
+        self.menu_buttons.append(Button(start_x, 420, btn_width, btn_height,
+                                        "Settings", self.button_font, self.colors, self._open_settings))
+        self.menu_buttons.append(Button(start_x, 490, btn_width, btn_height,
+                                        "Exit", self.button_font, self.colors, self._exit_game))
+
+    def _create_setup_buttons(self):
+        self.setup_buttons = []
+        btn_width, btn_height = 160, 45
+        start_x = (SCREEN_WIDTH - btn_width) // 2
+
+        self.setup_buttons.append(Button(start_x, 520, btn_width, btn_height,
+                                         "Start Game", self.button_font, self.colors, self._start_game))
+        self.setup_buttons.append(Button(start_x, 585, 100, 40,
+                                         "Back", self.small_font, self.colors, self._back_to_menu))
+
+    def _create_game_buttons(self):
+        # Buttons at the top of the game screen
+        self.game_buttons = []
+        y_pos = 20
+        btn_width = 80
+        spacing = 15
+        start_x = SCREEN_WIDTH - (btn_width * 3 + spacing * 2) - 15
+
+        self.game_buttons.append(Button(start_x, y_pos, btn_width, 35,
+                                        "Exit", self.small_font, self.colors, self._exit_to_menu))
+        self.game_buttons.append(Button(start_x + btn_width + spacing, y_pos, btn_width, 35,
+                                        "Save", self.small_font, self.colors, self._save_and_exit))
+        self.game_buttons.append(Button(start_x + (btn_width + spacing) * 2, y_pos, btn_width, 35,
+                                        "Undo", self.small_font, self.colors, self._undo_move))
+
+    def _open_settings(self):
+        self.settings_window.show()
+
+    def _new_game_setup(self):
+        self.current_screen = "setup"
+        self.show_setup_ui = True
+        self._create_setup_buttons()
+
+    def _continue_game(self):
+        save_data = self.db.load_game()
+        if save_data:
+            self._load_continue_data(save_data)
+            self.current_screen = "game"
+            self._create_game_buttons()
+            self._start_timer()
         else:
-            self.update_ui()
-            if self.mode == "challenge" and not self.game_over_flag:
-                self._resume_timer()
+            self._show_message("No saved game found!")
+
+    def _exit_game(self):
+        self.running = False
+
+    def _back_to_menu(self):
+        self.current_screen = "menu"
+        self.show_setup_ui = False
+        self._create_menu_buttons()
+
+    def _exit_to_menu(self):
+        if self.timer_running:
+            self.timer_running = False
+        self.current_screen = "menu"
+        self._create_menu_buttons()
+
+    def _save_and_exit(self):
+        self._save_game()
+        self._exit_to_menu()
 
     def _load_continue_data(self, data):
+        self.size = data['size']
+        self.mode = data['mode']
+        self.win_target = WIN_TARGETS.get(self.size, 2048)
         self.board = data['board']
         self.score = data['score']
         self.best_score = data.get('best_score', 0)
-        self.time_left = data.get('time_left', self.challenge_seconds)
-        # Ensure board size matches
-        if len(self.board) != self.size:
-            # Resize if needed (should not happen if same size)
-            pass
-
-    def _setup_ui(self):
-        self.root.title("2048 Modern")
-        self.root.configure(bg=self.theme["bg"])
-        self.root.bind("<KeyPress>", self._key_handler)
-        self.root.focus_set()
-
-        # Top bar (Exit, Save, Undo)
-        self.top_bar = tk.Frame(self.root, bg=self.theme["panel"])
-        self.top_bar.pack(fill="x", padx=12, pady=10)
-
-        btn_style = {
-            "font": (self.theme["tile_font"], 11, "bold"),
-            "bg": self.theme["button_bg"],
-            "fg": self.theme["button_fg"],
-            "activebackground": self.theme["accent"],
-            "relief": "flat",
-            "padx": 12,
-            "pady": 5,
-            "bd": 0
-        }
-
-        tk.Button(self.top_bar, text="خروج", command=self.exit_to_menu, **btn_style).pack(side="left", padx=5)
-        tk.Button(self.top_bar, text="ذخیره", command=self.save_and_exit, **btn_style).pack(side="left", padx=5)
-        tk.Button(self.top_bar, text="برگشت", command=self.undo_move, **btn_style).pack(side="left", padx=5)
-
-        # Score and best score display
-        score_frame = tk.Frame(self.top_bar, bg=self.theme["panel"])
-        score_frame.pack(side="right", padx=10)
-
-        self.score_label = tk.Label(score_frame, text=f"امتیاز: {self.score}",
-                                    font=(self.theme["tile_font"], 14, "bold"),
-                                    bg=self.theme["panel"], fg=self.theme["text"])
-        self.score_label.pack(side="left", padx=15)
-
-        self.best_label = tk.Label(score_frame, text=f"بهترین: {self.best_score}",
-                                   font=(self.theme["tile_font"], 14, "bold"),
-                                   bg=self.theme["panel"], fg=self.theme["accent"])
-        self.best_label.pack(side="left")
-
-        # Info bar (mode, timer)
-        self.info_bar = tk.Frame(self.root, bg=self.theme["panel"])
-        self.info_bar.pack(fill="x", padx=12, pady=(0, 10))
-
-        mode_text = "کلاسیک" if self.mode == "classic" else "زمان‌دار"
-        self.mode_label = tk.Label(self.info_bar, text=f"حالت: {mode_text}",
-                                   font=(self.theme["tile_font"], 12),
-                                   bg=self.theme["panel"], fg=self.theme["muted"])
-        self.mode_label.pack(side="left", padx=10)
-
-        self.timer_label = tk.Label(self.info_bar, text="",
-                                    font=(self.theme["tile_font"], 12, "bold"),
-                                    bg=self.theme["panel"], fg=self.theme["accent2"])
-        self.timer_label.pack(side="right", padx=10)
-        if self.mode == "challenge":
-            self._update_timer_display()
-
-        # Board canvas
-        self.cell_size = 100
-        self.board_width = self.size * self.cell_size
-        self.board_height = self.size * self.cell_size
-        self.canvas = tk.Canvas(self.root, width=self.board_width, height=self.board_height,
-                                bg=self.theme["bg"], highlightthickness=0)
-        self.canvas.pack(padx=20, pady=20)
-
-        self._draw_grid()
-
-    def _draw_grid(self):
-        """Draw empty grid lines and prepare tile references."""
-        self.tiles = {}  # (r,c) -> canvas object ids (rectangle, text)
-        self.canvas.delete("all")
-        for r in range(self.size):
-            for c in range(self.size):
-                x1 = c * self.cell_size + 5
-                y1 = r * self.cell_size + 5
-                x2 = x1 + self.cell_size - 10
-                y2 = y1 + self.cell_size - 10
-                rect = self.canvas.create_rectangle(x1, y1, x2, y2,
-                                                    fill=self.theme["empty_cell"],
-                                                    outline="", width=0)
-                text = self.canvas.create_text(x1 + (self.cell_size - 10) / 2,
-                                               y1 + (self.cell_size - 10) / 2,
-                                               text="", font=(self.theme["tile_font"], 28, "bold"),
-                                               fill=self.theme["text"])
-                self.tiles[(r, c)] = (rect, text)
-
-    def _new_game(self):
-        """Initialize a new game board."""
-        self.board = [[0] * self.size for _ in range(self.size)]
-        self.score = 0
+        self.time_left = data.get('time_left', 0)
+        self.challenge_seconds = self.time_left if self.mode == "challenge" else 120
+        self.time_spin = self.challenge_seconds
         self.game_over_flag = False
         self.win_achieved = False
-        self.undo_stack.clear()
-
-        # Load best score from DB for this size/mode maybe, but keep simple global best
-        save = self.db.load_game()
-        if save:
-            self.best_score = max(self.best_score, save.get('best_score', 0))
-        else:
-            self.best_score = 0
-
-        self._spawn_tile()
-        self._spawn_tile()
-        self.update_ui()
-
-        if self.mode == "challenge":
-            self._start_timer()
-
-    def _start_timer(self):
-        self.start_time = time.time()
-        self.time_left = self.challenge_seconds
-        self._tick_timer()
-
-    def _resume_timer(self):
-        self.start_time = time.time() - (self.challenge_seconds - self.time_left)
-        self._tick_timer()
-
-    def _tick_timer(self):
-        if self.game_over_flag or self.mode != "challenge":
-            return
-        elapsed = time.time() - self.start_time
-        self.time_left = max(0, int(self.challenge_seconds - elapsed))
-        self._update_timer_display()
-        if self.time_left <= 0:
-            self.game_over("زمان به پایان رسید!")
-            return
-        self.timer_after_id = self.root.after(200, self._tick_timer)
-
-    def _update_timer_display(self):
-        m = self.time_left // 60
-        s = self.time_left % 60
-        self.timer_label.config(text=f"زمان: {m:02d}:{s:02d}")
-
-    def _spawn_tile(self):
-        empties = [(r, c) for r in range(self.size) for c in range(self.size) if self.board[r][c] == 0]
-        if not empties:
-            return
-        r, c = random.choice(empties)
-        self.board[r][c] = random.choice([2, 2, 2, 4])
-
-    def update_ui(self):
-        """Update canvas tiles and labels."""
-        self.score_label.config(text=f"امتیاز: {self.score}")
-        if self.score > self.best_score:
-            self.best_score = self.score
-            self.best_label.config(text=f"بهترین: {self.best_score}")
-        else:
-            self.best_label.config(text=f"بهترین: {self.best_score}")
-
-        for r in range(self.size):
-            for c in range(self.size):
-                val = self.board[r][c]
-                rect, text = self.tiles[(r, c)]
-                if val == 0:
-                    self.canvas.itemconfig(rect, fill=self.theme["empty_cell"])
-                    self.canvas.itemconfig(text, text="")
-                else:
-                    bg, fg = TILE_STYLES.get(val, DEFAULT_TILE_STYLE)
-                    self.canvas.itemconfig(rect, fill=bg)
-                    self.canvas.itemconfig(text, text=str(val), fill=fg)
-
-    def _key_handler(self, event):
-        if self.animating or self.game_over_flag:
-            return
-        key = event.keysym
-        if key in ("Up", "Down", "Left", "Right"):
-            direction = key.lower()
-            self._attempt_move(direction)
-
-    def _attempt_move(self, direction):
-        # Save state for undo
-        self.undo_stack.append(([row[:] for row in self.board], self.score))
-        if len(self.undo_stack) > 1:
-            self.undo_stack.pop(0)  # Keep only one previous state
-
-        old_board = [row[:] for row in self.board]
-        new_board, gained = self._move_board(old_board, direction)
-        if new_board == old_board:
-            self.undo_stack.pop()  # No move, discard undo
-            return
-
-        self.board = new_board
-        self.score += gained
-
-        self._spawn_tile()
-
-        # Animate transition
-        self.animating = True
-        self._animate_transition(old_board, self.board, self._after_animation)
-
-    def _move_board(self, board, direction):
-        size = self.size
-        gained = 0
-        new = [[0] * size for _ in range(size)]
-
-        def compress_and_merge(line):
-            nonlocal gained
-            line = [x for x in line if x != 0]
-            merged = []
-            i = 0
-            while i < len(line):
-                if i + 1 < len(line) and line[i] == line[i + 1]:
-                    merged.append(line[i] * 2)
-                    gained += line[i] * 2
-                    i += 2
-                else:
-                    merged.append(line[i])
-                    i += 1
-            merged += [0] * (size - len(merged))
-            return merged
-
-        if direction == "left":
-            for r in range(size):
-                new[r] = compress_and_merge(board[r])
-        elif direction == "right":
-            for r in range(size):
-                rev = board[r][::-1]
-                merged = compress_and_merge(rev)
-                new[r] = merged[::-1]
-        elif direction == "up":
-            for c in range(size):
-                col = [board[r][c] for r in range(size)]
-                merged = compress_and_merge(col)
-                for r in range(size):
-                    new[r][c] = merged[r]
-        elif direction == "down":
-            for c in range(size):
-                col = [board[r][c] for r in range(size)][::-1]
-                merged = compress_and_merge(col)
-                merged = merged[::-1]
-                for r in range(size):
-                    new[r][c] = merged[r]
-        return new, gained
-
-    def _animate_transition(self, old_board, new_board, callback):
-        """Simple frame-based animation."""
-        frames = 8
-        interval = 20
-
-        def step(frame):
-            if self.game_over_flag:
-                callback()
-                return
-            ratio = frame / frames
-            for r in range(self.size):
-                for c in range(self.size):
-                    val_old = old_board[r][c]
-                    val_new = new_board[r][c]
-                    # Show new value only in last frames for smoothness
-                    if frame < frames - 2:
-                        val = val_old
-                    else:
-                        val = val_new
-                    rect, text = self.tiles[(r, c)]
-                    if val == 0:
-                        self.canvas.itemconfig(rect, fill=self.theme["empty_cell"])
-                        self.canvas.itemconfig(text, text="")
-                    else:
-                        bg, fg = TILE_STYLES.get(val, DEFAULT_TILE_STYLE)
-                        self.canvas.itemconfig(rect, fill=bg)
-                        self.canvas.itemconfig(text, text=str(val), fill=fg)
-            if frame < frames:
-                self.root.after(interval, lambda: step(frame + 1))
-            else:
-                callback()
-
-        step(0)
-
-    def _after_animation(self):
-        self.animating = False
-        self.update_ui()
-
-        # Check win condition
-        if not self.win_achieved and self._check_win():
-            self.win_achieved = True
-            messagebox.showinfo("تبریک!", f"شما به عدد {self.win_target} رسیدید! می‌توانید به بازی ادامه دهید.")
-
-        # Check lose
-        if not board_has_moves(self.board):
-            self.game_over("حرکتی ممکن نیست!")
-
-    def _check_win(self):
-        for row in self.board:
-            if any(val >= self.win_target for val in row):
-                return True
-        return False
-
-    def game_over(self, reason):
-        self.game_over_flag = True
-        if self.timer_after_id:
-            self.root.after_cancel(self.timer_after_id)
-        messagebox.showinfo("پایان بازی", f"{reason}\nامتیاز نهایی: {self.score}")
-
-    def undo_move(self):
-        if self.animating or self.game_over_flag:
-            return
-        if not self.undo_stack:
-            messagebox.showinfo("برگشت", "حرکتی برای برگشت وجود ندارد.")
-            return
-        prev_board, prev_score = self.undo_stack.pop()
-        self.board = prev_board
-        self.score = prev_score
-        self.update_ui()
-
-    def save_and_exit(self):
-        """Save current state to DB and return to main menu."""
-        self._save_game()
-        self.exit_to_menu()
+        self.undo_stack = []
 
     def _save_game(self):
         self.db.save_game(
@@ -800,17 +574,582 @@ class GameBoard:
             theme=self.theme_name
         )
 
-    def exit_to_menu(self):
-        if self.timer_after_id:
-            self.root.after_cancel(self.timer_after_id)
-        self.root.destroy()
-        menu_root = tk.Tk()
-        MainMenu(menu_root)
-        menu_root.mainloop()
+    def _start_game(self):
+        self.game_over_flag = False
+        self.win_achieved = False
+        self.score = 0
+        self.undo_stack = []
+        self.board = [[0] * self.size for _ in range(self.size)]
+        self.win_target = WIN_TARGETS.get(self.size, 2048)
+
+        self._spawn_tile()
+        self._spawn_tile()
+
+        self.challenge_seconds = self.time_spin
+        if self.mode == "challenge":
+            self.time_left = self.challenge_seconds
+            self._start_timer()
+
+        self.current_screen = "game"
+        self.show_setup_ui = False
+        self._create_game_buttons()
+
+    def _start_timer(self):
+        if self.mode == "challenge":
+            self.start_time = pygame.time.get_ticks()
+            self.timer_running = True
+
+    def _update_timer(self):
+        if not self.timer_running or self.game_over_flag:
+            return
+
+        now = pygame.time.get_ticks()
+        elapsed = (now - self.start_time) // 1000
+        self.time_left = max(0, self.challenge_seconds - elapsed)
+
+        if self.time_left <= 0:
+            self.timer_running = False
+            self.game_over("Time's up!")
+            return True
+        return False
+
+    def _spawn_tile(self):
+        empties = [(r, c) for r in range(self.size) for c in range(self.size) if self.board[r][c] == 0]
+        if empties:
+            r, c = random.choice(empties)
+            value = random.choice([2, 2, 2, 4])
+            self.board[r][c] = value
+            self.spawn_animations.append(TileSpawnAnimation(r, c))
+
+    def _add_particles(self, x, y, color):
+        for _ in range(6):
+            self.particles.append(Particle(x, y, color))
+
+    def _move_board(self, direction):
+        size = self.size
+        gained = 0
+        new_board = [[0] * size for _ in range(size)]
+        move_positions = []
+
+        def compress_and_merge(line, row_idx, is_row=True):
+            nonlocal gained, move_positions
+            original_positions = []
+            temp_line = []
+            for i, val in enumerate(line):
+                if val != 0:
+                    temp_line.append(val)
+                    original_positions.append(i)
+
+            merged_vals = []
+            merged_positions = []
+            i = 0
+            while i < len(temp_line):
+                if i + 1 < len(temp_line) and temp_line[i] == temp_line[i + 1]:
+                    merged_vals.append(temp_line[i] * 2)
+                    merged_positions.append(original_positions[i])
+                    gained += temp_line[i] * 2
+                    i += 2
+                else:
+                    merged_vals.append(temp_line[i])
+                    merged_positions.append(original_positions[i])
+                    i += 1
+
+            merged_vals += [0] * (size - len(merged_vals))
+            merged_positions += [-1] * (size - len(merged_positions))
+
+            for idx, val in enumerate(merged_vals):
+                if val != 0 and merged_positions[idx] != -1 and merged_positions[idx] != idx:
+                    if is_row:
+                        move_positions.append((row_idx, idx, row_idx, merged_positions[idx]))
+                    else:
+                        move_positions.append((idx, row_idx, merged_positions[idx], row_idx))
+
+            return merged_vals
+
+        if direction == "left":
+            for r in range(size):
+                new_board[r] = compress_and_merge(self.board[r], r, True)
+        elif direction == "right":
+            for r in range(size):
+                rev = self.board[r][::-1]
+                merged = compress_and_merge(rev, r, True)
+                new_board[r] = merged[::-1]
+        elif direction == "up":
+            for c in range(size):
+                col = [self.board[r][c] for r in range(size)]
+                merged = compress_and_merge(col, c, False)
+                for r in range(size):
+                    new_board[r][c] = merged[r]
+        elif direction == "down":
+            for c in range(size):
+                col = [self.board[r][c] for r in range(size)][::-1]
+                merged = compress_and_merge(col, c, False)[::-1]
+                for r in range(size):
+                    new_board[r][c] = merged[r]
+
+        for sr, sc, er, ec in move_positions:
+            if (sr, sc) != (er, ec):
+                self.move_animations.append(TileMoveAnimation(er, ec, sr, sc, er, ec))
+
+        return new_board, gained
+
+    def move(self, direction):
+        if self.game_over_flag or self.move_animations:
+            return False
+
+        self.undo_stack.append(([row[:] for row in self.board], self.score))
+        if len(self.undo_stack) > 3:
+            self.undo_stack.pop(0)
+
+        old_board = [row[:] for row in self.board]
+        new_board, gained = self._move_board(direction)
+
+        if new_board == old_board:
+            self.undo_stack.pop()
+            return False
+
+        # Add merge particles
+        tile_size = self._get_tile_size()[0]
+        start_y = 125
+
+        for r in range(self.size):
+            for c in range(self.size):
+                if new_board[r][c] != old_board[r][c] and new_board[r][c] != 0:
+                    old_val = old_board[r][c]
+                    if old_val != 0 and new_board[r][c] > old_val:
+                        self.merge_animations.append(TileMergeAnimation(r, c, new_board[r][c]))
+                        x = BOARD_PADDING + c * (tile_size + TILE_PADDING) + tile_size // 2
+                        y = start_y + r * (tile_size + TILE_PADDING) + tile_size // 2
+                        color = TILE_STYLES.get(new_board[r][c], DEFAULT_TILE_STYLE)[0]
+                        self._add_particles(x, y, color)
+
+        self.board = new_board
+        self.score += gained
+
+        if self.score > self.best_score:
+            self.best_score = self.score
+
+        self._spawn_tile()
+
+        if not self.win_achieved and self._check_win():
+            self.win_achieved = True
+            self._show_message(f"Congratulations! You reached {self.win_target}!")
+
+        if not board_has_moves(self.board):
+            self.game_over("No moves left!")
+
+        return True
+
+    def _check_win(self):
+        for row in self.board:
+            if any(val >= self.win_target for val in row):
+                return True
+        return False
+
+    def game_over(self, reason):
+        self.game_over_flag = True
+        self.timer_running = False
+        self._show_message(f"Game Over!\n{reason}\nFinal Score: {self.score}")
+
+    def _undo_move(self):
+        if self.game_over_flag or self.move_animations:
+            return
+        if not self.undo_stack:
+            self._show_message("No moves to undo!")
+            return
+        prev_board, prev_score = self.undo_stack.pop()
+        self.board = prev_board
+        self.score = prev_score
+        self.move_animations.clear()
+        self.spawn_animations.clear()
+        self.merge_animations.clear()
+
+    def _show_message(self, message):
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        overlay.set_alpha(200)
+        overlay.fill((0, 0, 0))
+        self.screen.blit(overlay, (0, 0))
+
+        lines = message.split('\n')
+        font = pygame.font.Font(None, 30)
+        max_width = max([font.render(line, True, self.colors["text"]).get_width() for line in lines])
+        box_width = max_width + 60
+        box_height = len(lines) * 45 + 80
+        box_x = (SCREEN_WIDTH - box_width) // 2
+        box_y = (SCREEN_HEIGHT - box_height) // 2
+
+        pygame.draw.rect(self.screen, self.colors["panel"], (box_x, box_y, box_width, box_height), border_radius=15)
+        pygame.draw.rect(self.screen, self.colors["accent"], (box_x, box_y, box_width, box_height), 3, border_radius=15)
+
+        for i, line in enumerate(lines):
+            text = font.render(line, True, self.colors["text"])
+            text_rect = text.get_rect(center=(SCREEN_WIDTH // 2, box_y + 45 + i * 40))
+            self.screen.blit(text, text_rect)
+
+        ok_btn = Button(SCREEN_WIDTH // 2 - 40, box_y + box_height - 50, 80, 35,
+                        "OK", self.small_font, self.colors, lambda: None)
+        ok_btn.draw(self.screen)
+
+        pygame.display.flip()
+
+        waiting = True
+        while waiting:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    self.running = False
+                    waiting = False
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if ok_btn.hovered:
+                        waiting = False
+                elif event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_RETURN or event.key == pygame.K_ESCAPE:
+                        waiting = False
+            ok_btn.update()
+            self.clock.tick(FPS)
+
+    def _get_tile_size(self):
+        board_width = SCREEN_WIDTH - BOARD_PADDING * 2
+        tile_size = (board_width - TILE_PADDING * (self.size - 1)) // self.size
+        return tile_size, tile_size
+
+    def _draw(self):
+        self.screen.fill(self.colors["bg"])
+
+        if self.current_screen == "menu":
+            self._draw_menu()
+        elif self.current_screen == "setup":
+            self._draw_setup()
+        elif self.current_screen == "game":
+            self._draw_game()
+
+        self.settings_window.draw(self.screen)
+
+    def _draw_menu(self):
+        title = self.title_font.render("2048", True, self.colors["accent"])
+        title_rect = title.get_rect(center=(SCREEN_WIDTH // 2, 130))
+        self.screen.blit(title, title_rect)
+
+        subtitle = self.small_font.render("The Classic Puzzle Game", True, self.colors["muted"])
+        subtitle_rect = subtitle.get_rect(center=(SCREEN_WIDTH // 2, 185))
+        self.screen.blit(subtitle, subtitle_rect)
+
+        pygame.draw.line(self.screen, self.colors["accent"],
+                         (SCREEN_WIDTH // 2 - 120, 210), (SCREEN_WIDTH // 2 + 120, 210), 2)
+
+        # Show only buttons that should be visible
+        continue_visible = self.db.has_save()
+        y_offset = 270
+        for button in self.menu_buttons:
+            if button.text == "Continue" and not continue_visible:
+                continue
+            button.rect.y = y_offset
+            button.draw(self.screen)
+            y_offset += 70
+
+    def _draw_setup(self):
+        title = self.title_font.render("New Game", True, self.colors["accent"])
+        title_rect = title.get_rect(center=(SCREEN_WIDTH // 2, 80))
+        self.screen.blit(title, title_rect)
+
+        # Board size selection
+        size_label = self.button_font.render("Board Size:", True, self.colors["text"])
+        size_label_rect = size_label.get_rect(center=(SCREEN_WIDTH // 2, 170))
+        self.screen.blit(size_label, size_label_rect)
+
+        size_value = self.score_font.render(f"{self.size}x{self.size}", True, self.colors["accent"])
+        size_value_rect = size_value.get_rect(center=(SCREEN_WIDTH // 2, 230))
+        self.screen.blit(size_value, size_value_rect)
+
+        # Size buttons
+        minus_rect = pygame.Rect(SCREEN_WIDTH // 2 - 60, 215, 35, 35)
+        plus_rect = pygame.Rect(SCREEN_WIDTH // 2 + 25, 215, 35, 35)
+
+        pygame.draw.rect(self.screen, self.colors["button_bg"], minus_rect, border_radius=8)
+        pygame.draw.rect(self.screen, self.colors["button_bg"], plus_rect, border_radius=8)
+
+        minus_text = self.button_font.render("-", True, self.colors["button_fg"])
+        plus_text = self.button_font.render("+", True, self.colors["button_fg"])
+        minus_text_rect = minus_text.get_rect(center=minus_rect.center)
+        plus_text_rect = plus_text.get_rect(center=plus_rect.center)
+        self.screen.blit(minus_text, minus_text_rect)
+        self.screen.blit(plus_text, plus_text_rect)
+
+        # Mode selection
+        mode_label = self.button_font.render("Game Mode:", True, self.colors["text"])
+        mode_label_rect = mode_label.get_rect(center=(SCREEN_WIDTH // 2, 310))
+        self.screen.blit(mode_label, mode_label_rect)
+
+        classic_color = self.colors["accent"] if self.mode == "classic" else self.colors["muted"]
+        challenge_color = self.colors["accent"] if self.mode == "challenge" else self.colors["muted"]
+
+        classic_rect = pygame.Rect(SCREEN_WIDTH // 2 - 110, 350, 90, 40)
+        challenge_rect = pygame.Rect(SCREEN_WIDTH // 2 + 20, 350, 90, 40)
+
+        pygame.draw.rect(self.screen, self.colors["button_bg"], classic_rect, border_radius=8)
+        pygame.draw.rect(self.screen, self.colors["button_bg"], challenge_rect, border_radius=8)
+
+        classic_text = self.small_font.render("Classic", True, classic_color)
+        challenge_text = self.small_font.render("Challenge", True, challenge_color)
+        classic_text_rect = classic_text.get_rect(center=classic_rect.center)
+        challenge_text_rect = challenge_text.get_rect(center=challenge_rect.center)
+        self.screen.blit(classic_text, classic_text_rect)
+        self.screen.blit(challenge_text, challenge_text_rect)
+
+        if self.mode == "challenge":
+            time_label = self.small_font.render("Time (seconds):", True, self.colors["text"])
+            time_label_rect = time_label.get_rect(center=(SCREEN_WIDTH // 2, 430))
+            self.screen.blit(time_label, time_label_rect)
+
+            time_value = self.button_font.render(f"{self.time_spin}", True, self.colors["accent"])
+            time_value_rect = time_value.get_rect(center=(SCREEN_WIDTH // 2, 475))
+            self.screen.blit(time_value, time_value_rect)
+
+            time_minus_rect = pygame.Rect(SCREEN_WIDTH // 2 - 50, 460, 30, 30)
+            time_plus_rect = pygame.Rect(SCREEN_WIDTH // 2 + 20, 460, 30, 30)
+
+            pygame.draw.rect(self.screen, self.colors["button_bg"], time_minus_rect, border_radius=6)
+            pygame.draw.rect(self.screen, self.colors["button_bg"], time_plus_rect, border_radius=6)
+
+            minus_time = self.small_font.render("-", True, self.colors["button_fg"])
+            plus_time = self.small_font.render("+", True, self.colors["button_fg"])
+            minus_time_rect = minus_time.get_rect(center=time_minus_rect.center)
+            plus_time_rect = plus_time.get_rect(center=time_plus_rect.center)
+            self.screen.blit(minus_time, minus_time_rect)
+            self.screen.blit(plus_time, plus_time_rect)
+
+        for button in self.setup_buttons:
+            button.draw(self.screen)
+
+        # Handle setup UI clicks
+        mouse_pos = pygame.mouse.get_pos()
+        mouse_pressed = pygame.mouse.get_pressed()[0]
+
+        if mouse_pressed:
+            if minus_rect.collidepoint(mouse_pos) and self.size > 3:
+                self.size -= 1
+                pygame.time.wait(150)
+            elif plus_rect.collidepoint(mouse_pos) and self.size < 8:
+                self.size += 1
+                pygame.time.wait(150)
+            elif classic_rect.collidepoint(mouse_pos):
+                self.mode = "classic"
+                pygame.time.wait(150)
+            elif challenge_rect.collidepoint(mouse_pos):
+                self.mode = "challenge"
+                pygame.time.wait(150)
+            elif self.mode == "challenge":
+                if time_minus_rect.collidepoint(mouse_pos) and self.time_spin > 15:
+                    self.time_spin -= 5
+                    pygame.time.wait(150)
+                elif time_plus_rect.collidepoint(mouse_pos) and self.time_spin < 600:
+                    self.time_spin += 5
+                    pygame.time.wait(150)
+
+    def _draw_game(self):
+        # Top bar with buttons
+        top_bar = pygame.Rect(0, 0, SCREEN_WIDTH, 65)
+        pygame.draw.rect(self.screen, self.colors["panel"], top_bar)
+        pygame.draw.line(self.screen, self.colors["accent"], (0, 65), (SCREEN_WIDTH, 65), 2)
+
+        # Score display
+        score_rect = pygame.Rect(15, 10, 100, 45)
+        pygame.draw.rect(self.screen, self.colors["bg"], score_rect, border_radius=8)
+        score_label = self.small_font.render("SCORE", True, self.colors["muted"])
+        score_label_rect = score_label.get_rect(center=(score_rect.centerx, 22))
+        self.screen.blit(score_label, score_label_rect)
+        score_value = self.small_font.render(str(self.score), True, self.colors["text"])
+        score_value_rect = score_value.get_rect(center=(score_rect.centerx, 45))
+        self.screen.blit(score_value, score_value_rect)
+
+        # Best display
+        best_rect = pygame.Rect(130, 10, 100, 45)
+        pygame.draw.rect(self.screen, self.colors["bg"], best_rect, border_radius=8)
+        best_label = self.small_font.render("BEST", True, self.colors["muted"])
+        best_label_rect = best_label.get_rect(center=(best_rect.centerx, 22))
+        self.screen.blit(best_label, best_label_rect)
+        best_value = self.small_font.render(str(self.best_score), True, self.colors["accent"])
+        best_value_rect = best_value.get_rect(center=(best_rect.centerx, 45))
+        self.screen.blit(best_value, best_value_rect)
+
+        # Timer for challenge mode
+        if self.mode == "challenge":
+            timer_rect = pygame.Rect(SCREEN_WIDTH // 2 - 60, 10, 120, 45)
+            pygame.draw.rect(self.screen, self.colors["bg"], timer_rect, border_radius=8)
+            timer_label = self.small_font.render("TIME", True, self.colors["muted"])
+            timer_label_rect = timer_label.get_rect(center=(timer_rect.centerx, 22))
+            self.screen.blit(timer_label, timer_label_rect)
+
+            minutes = self.time_left // 60
+            seconds = self.time_left % 60
+            time_color = self.colors["accent2"] if self.time_left > 10 else self.colors["warning"]
+            timer_value = self.small_font.render(f"{minutes:02d}:{seconds:02d}", True, time_color)
+            timer_value_rect = timer_value.get_rect(center=(timer_rect.centerx, 45))
+            self.screen.blit(timer_value, timer_value_rect)
+
+        # Mode label
+        mode_text = "CLASSIC" if self.mode == "classic" else "CHALLENGE"
+        mode_label = self.small_font.render(mode_text, True, self.colors["muted"])
+        mode_label_rect = mode_label.get_rect(center=(SCREEN_WIDTH // 2, 88))
+        self.screen.blit(mode_label, mode_label_rect)
+
+        # Board background
+        board_bg = pygame.Rect(BOARD_PADDING - 8, 110,
+                               SCREEN_WIDTH - BOARD_PADDING * 2 + 16,
+                               SCREEN_HEIGHT - 160)
+        pygame.draw.rect(self.screen, self.colors["panel"], board_bg, border_radius=15)
+
+        # Draw tiles
+        self._draw_tiles()
+
+        # Draw top buttons
+        for button in self.game_buttons:
+            button.draw(self.screen)
+
+        # Game over overlay
+        if self.game_over_flag:
+            overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+            overlay.set_alpha(180)
+            overlay.fill((0, 0, 0))
+            self.screen.blit(overlay, (0, 0))
+
+            game_over_text = self.title_font.render("GAME OVER", True, self.colors["warning"])
+            game_over_rect = game_over_text.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 - 60))
+            self.screen.blit(game_over_text, game_over_rect)
+
+            final_score = self.score_font.render(f"Score: {self.score}", True, self.colors["text"])
+            final_score_rect = final_score.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2))
+            self.screen.blit(final_score, final_score_rect)
+
+    def _draw_tiles(self):
+        tile_size, _ = self._get_tile_size()
+        start_x = BOARD_PADDING
+        start_y = 125
+
+        # Update animations
+        for anim in self.move_animations[:]:
+            if anim.update():
+                self.move_animations.remove(anim)
+        for anim in self.spawn_animations[:]:
+            if anim.update():
+                self.spawn_animations.remove(anim)
+        for anim in self.merge_animations[:]:
+            if anim.update():
+                self.merge_animations.remove(anim)
+        for particle in self.particles[:]:
+            if not particle.update():
+                self.particles.remove(particle)
+
+        # Draw particles
+        for particle in self.particles:
+            particle.draw(self.screen)
+
+        # Draw empty cells background
+        for r in range(self.size):
+            for c in range(self.size):
+                x = start_x + c * (tile_size + TILE_PADDING)
+                y = start_y + r * (tile_size + TILE_PADDING)
+                pygame.draw.rect(self.screen, self.colors["empty_cell"],
+                                 (x, y, tile_size, tile_size), border_radius=int(tile_size * 0.1))
+
+        # Draw tiles with animations
+        for r in range(self.size):
+            for c in range(self.size):
+                val = self.board[r][c]
+                if val == 0:
+                    continue
+
+                is_moving = False
+                move_x, move_y = start_x + c * (tile_size + TILE_PADDING), start_y + r * (tile_size + TILE_PADDING)
+                scale = 1.0
+
+                for anim in self.move_animations:
+                    if anim.row == r and anim.col == c:
+                        move_x, move_y, scale = anim.get_position(start_x, start_y, tile_size, TILE_PADDING)
+                        is_moving = True
+                        break
+
+                if not is_moving:
+                    for anim in self.spawn_animations:
+                        if anim.row == r and anim.col == c:
+                            scale = anim.get_scale()
+                            break
+
+                    for anim in self.merge_animations:
+                        if anim.row == r and anim.col == c:
+                            scale = anim.get_scale()
+                            break
+
+                scaled_size = int(tile_size * scale)
+                scaled_x = move_x + (tile_size - scaled_size) // 2
+                scaled_y = move_y + (tile_size - scaled_size) // 2
+
+                bg_color = TILE_STYLES.get(val, DEFAULT_TILE_STYLE)[0]
+                text_color = TILE_STYLES.get(val, DEFAULT_TILE_STYLE)[1]
+
+                pygame.draw.rect(self.screen, bg_color,
+                                 (scaled_x, scaled_y, scaled_size, scaled_size),
+                                 border_radius=int(scaled_size * 0.1))
+
+                font_size = 44 if val < 100 else 36 if val < 1000 else 28
+                font = pygame.font.Font(None, font_size)
+                text = font.render(str(val), True, text_color)
+                text_rect = text.get_rect(center=(move_x + tile_size // 2, move_y + tile_size // 2))
+                self.screen.blit(text, text_rect)
+
+    def run(self):
+        while self.running:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    self.running = False
+
+                elif event.type == pygame.KEYDOWN:
+                    if self.current_screen == "game" and not self.game_over_flag and not self.move_animations:
+                        if event.key == pygame.K_UP:
+                            self.move("up")
+                        elif event.key == pygame.K_DOWN:
+                            self.move("down")
+                        elif event.key == pygame.K_LEFT:
+                            self.move("left")
+                        elif event.key == pygame.K_RIGHT:
+                            self.move("right")
+
+                # Handle menu buttons
+                if self.current_screen == "menu":
+                    for button in self.menu_buttons:
+                        button.handle_event(event)
+
+                # Handle game buttons
+                if self.current_screen == "game":
+                    for button in self.game_buttons:
+                        button.handle_event(event)
+
+                # Handle settings - blocks other input when visible
+                if self.settings_window.visible:
+                    self.settings_window.handle_event(event)
+                elif self.current_screen == "setup":
+                    for button in self.setup_buttons:
+                        button.handle_event(event)
+
+            # Update buttons
+            for button in self.menu_buttons:
+                button.update()
+            for button in self.game_buttons:
+                button.update()
+            for button in self.setup_buttons:
+                button.update()
+            self.settings_window.update()
+
+            # Update timer
+            if self.current_screen == "game" and self.timer_running:
+                self._update_timer()
+
+            self._draw()
+            pygame.display.flip()
+            self.clock.tick(FPS)
+
+        pygame.quit()
 
 
-# ---------------------------- Application Entry Point ----------------------------
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = MainMenu(root)
-    root.mainloop()
+    game = GameBoard()
+    game.run()
